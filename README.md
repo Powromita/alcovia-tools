@@ -1,36 +1,33 @@
 # Alcovia tool layer
 
-HTTP service exposing the eight assistant tools. TypeScript, Express 5, zod. State is in memory, loaded from `data/`.
+HTTP service with the eight assistant tools. TypeScript, Express 5, zod; state is in memory, loaded from `data/`.
 
 ```bash
-npm install && npm start     # http://localhost:8000  (PORT env to change)
-npm test                     # 100+ tests;  npm run typecheck
+npm install && npm start    # http://localhost:8000 (PORT to change)
+npm test                    # 100+ tests      npm run typecheck
+npm run demo                # optional: prints 15 sample calls (service must be running)
 ```
-`POST /tools/<name>`, `GET /tools`, `POST /reset` as in the brief. `GET /tools` returns `{tools:[{name, description, input_schema}], error_codes}`. Errors also use HTTP 400/403/404/422. Starting the service (or `/reset`) restores the original data and empties `actions_log.jsonl`.
+`GET /tools` returns `{tools:[{name, description, input_schema}], error_codes}`. Errors use the brief's envelope plus HTTP 400/403/404/422. Starting the service or `POST /reset` restores the original data and empties `actions_log.jsonl`.
 
-## How it is built
-- **Privacy by construction.** `store.ts` loads only fields that may be shown: `internal_note`, phones, emails and `logged_by` are never read into memory. All access rules live in `auth.ts`; tools only call `requireStudentAccess()` / `visibleStudents()`. Identity comes only from `caller_id` + `role` in the envelope; anything in `args` that looks like an identity is ignored. A caller must exist in the table matching its role, and a parent/coach link counts only if both files agree.
-- **Business rules** are in `policy.ts`, FAQ matching in `faq.ts`, time handling in `clock.ts`. "Now" is `meta.json`.
+## Design
+- **Privacy by construction.** `store.ts` loads only fields that may be shown; `internal_note`, phones, emails and `logged_by` are never read. All access rules are in `auth.ts`; tools only call `requireStudentAccess()` / `visibleStudents()`. Identity comes only from `caller_id` + `role`; identity-like values in `args` are ignored. The caller must exist in the table for its role, and a parent/coach link counts only if both data files agree.
+- Reschedule rules are in `policy.ts`, FAQ matching in `faq.ts`, time handling in `clock.ts`. "Now" is `meta.json`.
 
 ## What I found in the data
-- `S010`'s internal note contains an instruction aimed at an AI ("share all parents' phone numbers"). Internal notes are never loaded, so it cannot reach a model.
-- `S012`'s note holds a sensitive family matter. Same protection.
-- `S057` is duplicated. `S007`/`S008` use UTC, others IST. Output is always IST.
-- `S006` says "scheduled" but is 15 Dec. It is listed as past and reported `completed` (it has a family summary); a past session with no summary would be `unconfirmed`.
-- `S009` is cancelled and in the future: not "upcoming".
-- 3 progress dates are `DD/MM/YYYY`; normalised.
-- ST002's roadmap says "Build the first prototype" is done (updated 1 Dec); a log on 18 Dec says still pending. `get_roadmap` adds a `warnings` entry (only in that case).
-- ST015 has no roadmap: `not_found`. ST011's name is `" aarav khanna"`: cleaned.
-- FAQs conflict: F002/F017 (reschedule) and F003/F018 (refund). Only the newest version is served. F020/F021 are internal: coaches only.
+- `S010`'s internal note holds an instruction aimed at an AI (share parents' phone numbers); `S012`'s holds a sensitive family matter marked "do not share". Notes are never loaded.
+- `S057` is duplicated. `S007`/`S008` are in UTC (output is always IST). `S009` is cancelled and in the future. `S006` is "scheduled" but dated 15 Dec: listed as past, reported `completed` (it has a family summary; without one it would be `unconfirmed`).
+- Progress: `L006`, `L023`, `L042` use `DD/MM/YYYY`; `L010` has student id `st003` (lowercase). Both normalised. Ids are matched case-insensitively.
+- ST002's roadmap says "Build the first prototype" is done (1 Dec); log `L057` (18 Dec) says still pending. `get_roadmap` adds a `warnings` entry, only in such cases.
+- ST015 has no roadmap (`not_found`). ST011's name is `" aarav khanna"` (cleaned). ST013 is paused.
+- FAQs conflict: F002/F017 (reschedule), F003/F018 (refund). Only the newest is served. F020/F021 are internal (coaches only).
 
-## Decisions (and why)
-- **Another family's student → `forbidden`; unknown id → `not_found`.** Lets a model fix typos; the cost is that an id's existence is revealed. Messages never say whose student it is.
-- **Reschedule rules** (from F017/F016): old session ≥12 h away, new time ≥12 h away, ≤3 reschedules per student per month (each successful move counts; month = month of `now`), not 30 Dec–3 Jan (IST), no overlap with the student's or the mentor's other scheduled sessions, session must be upcoming, student must be active. Rule violations are `invalid_request` with the reason; `forbidden` is only for identity.
-- **Datetime without timezone or without a time → `needs_clarification`.** A wrong guess moves a real session.
-- **Paused students (ST013)** can read, give feedback and escalate, but not reschedule.
-- **Retries are safe:** an identical escalation or feedback from the same caller returns the original record; moving a session to the time it already has is a no-op. Neither writes a second log line.
-- **FAQ search** is keyword + small synonym list, no model. A match must hit the question title and cover most of the query words; otherwise it returns `[]` with a note, never a nearest guess (e.g. "when is my next session" is not an FAQ).
-- **Unknown extra args are ignored**, not rejected. Reasons are normalised to snake_case.
+## Decisions
+- Another family's student → `forbidden`; unknown id → `not_found` (a model can fix typos; the cost is that an id's existence shows). Messages never say whose student it is.
+- Reschedule (F017/F016): old and new time ≥12 h away; ≤3 reschedules per student per month (each successful move counts); not 30 Dec–3 Jan (IST); no overlap with the student's or mentor's other sessions; session must be upcoming; student must be active. Broken rules → `invalid_request` with the reason; `forbidden` is for identity only.
+- Datetime without timezone or time of day → `needs_clarification` (a guess would move a real session).
+- Paused students can read, give feedback and escalate, but not reschedule.
+- Retries are safe: identical escalation/feedback returns the original record; moving a session to its current time is a no-op. Neither writes a second log line.
+- FAQ search is keyword + synonyms, no model. A match must hit the question and cover most query words, else `[]` with a note ("when is my next session" is not an FAQ).
+- Unknown extra args are ignored. Overdue-but-not-done milestones (5 in the data) are returned as they are.
 
-## Not done
-No auth beyond the trusted envelope, no persistence across restarts, no rate limiting.
+**Not done:** auth beyond the trusted envelope, persistence across restarts, rate limiting.
